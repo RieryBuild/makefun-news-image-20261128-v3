@@ -1,59 +1,52 @@
-// news-image-20261128 v3 — "The World in One Day" (48 stories).
-// The entry is the PNG beside this file: a one-day world-news broadsheet for
-// Saturday 28 November 2026 — three hero stories, twelve panels, a 33-item
-// ALSO list, a world map with 15 pins, a big-number strip, a UTC spine, and a
-// DATE CHECK note. This program copies that image to /output/entry.png, the
-// file the judge sees. Node 22, standard library only. No network.
-//
-// Local run:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// The World in One Day — 48 stories, Saturday 28 November 2026.
+// Copies the entry image (entry.png, held in this repo) to the output
+// directory after validating it is a real PNG within the bounty caps:
+// at most 1 MiB and at most 1024x1024 px. Pure Node 22 built-ins, no
+// network, deterministic: both runs write the same bytes.
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const MAX_BYTES = 1_048_576;
-const MAX_SIDE = 1024;
+const MAX_BYTES = 1024 * 1024;
+const MAX_DIM = 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function fail(message: string): never {
-  console.error(`main.ts: ${message}`);
+  console.error(`error: ${message}`);
   process.exit(1);
 }
 
-/** Width and height from a PNG's IHDR chunk, or null when it is not a PNG. */
-function pngSize(buf: Buffer): { width: number; height: number } | null {
-  if (buf.length < 24) return null;
-  for (let i = 0; i < PNG_MAGIC.length; i++) {
-    if (buf[i] !== PNG_MAGIC[i]) return null;
-  }
-  if (buf.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-}
+const here: string = dirname(fileURLToPath(import.meta.url));
+const source: string = join(here, "entry.png");
+const outDir: string = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const target: string = join(outDir, "entry.png");
 
-const source = new URL("./entry.png", import.meta.url);
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const target = join(outDir, "entry.png");
-
-let bytes: Buffer;
-try {
-  bytes = readFileSync(source);
-} catch {
-  fail(`entry.png not found beside main.ts (${source.pathname})`);
-}
-const size = pngSize(bytes);
-if (size === null) fail("entry.png is not a PNG (bad magic bytes or no IHDR)");
+const bytes: Buffer = readFileSync(source);
 if (bytes.length > MAX_BYTES) {
-  fail(
-    `entry.png is ${bytes.length.toLocaleString("en-US")} bytes ` +
-      `(gate max ${MAX_BYTES.toLocaleString("en-US")})`,
-  );
+  fail(`entry.png is ${bytes.length} bytes, over the 1 MiB cap`);
 }
-if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
-  fail(`entry.png is ${size.width}x${size.height} (gate max ${MAX_SIDE}x${MAX_SIDE})`);
+if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+  fail("entry.png is not a PNG (bad magic bytes)");
+}
+if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+  fail("entry.png has no IHDR chunk where the first chunk must be");
+}
+const width: number = bytes.readUInt32BE(16);
+const height: number = bytes.readUInt32BE(20);
+if (width > MAX_DIM || height > MAX_DIM) {
+  fail(`entry.png is ${width}x${height}, over the 1024x1024 cap`);
+}
+// A PNG that ends without its IEND trailer is truncated: magic + IHDR
+// alone would not catch it, so require the 12-byte IEND record at the end.
+const IEND = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+if (bytes.length < 45 || !bytes.subarray(bytes.length - 12).equals(IEND)) {
+  fail("entry.png has no IEND trailer (truncated file)");
 }
 
 mkdirSync(outDir, { recursive: true });
 copyFileSync(source, target);
-console.log(
-  `main.ts: wrote ${target} ` +
-    `(${bytes.length.toLocaleString("en-US")} bytes, ${size.width}x${size.height} PNG)`,
-);
+const written: number = statSync(target).size;
+if (written !== bytes.length) {
+  fail(`wrote ${written} bytes, expected ${bytes.length}`);
+}
+console.log(`ok: entry.png ${width}x${height} ${bytes.length} bytes -> ${target}`);
